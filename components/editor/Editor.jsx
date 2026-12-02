@@ -14,7 +14,9 @@ import { Button } from "@/components/ui/button";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import CodeEditor from '@/components/editor/CodeEditor';
 import PreviewPanel from '@/components/editor/PreviewPanel';
-import { cleanHtml } from "@/lib/cleanHtml";
+import NewsletterPreview from '@/components/editor/NewsletterPreview';
+import { cleanHtml, formatNewsletterHtml } from "@/lib/cleanHtml";
+import { downloadHtmlExport } from "@/lib/htmlExport.mjs";
 
 const defaultHtml = `<h2>Welcome To The HTML Editor!</h2>
 
@@ -49,6 +51,7 @@ const defaultHtml = `<h2>Welcome To The HTML Editor!</h2>
 
 export default function Editor() {
   const [htmlCode, setHtmlCode] = useState(defaultHtml);
+  const [editingMode, setEditingMode] = useState('general');
   const [leftPanelCollapsed, setLeftPanelCollapsed] = useState(false);
   const [activeView, setActiveView] = useState('split');
   const [leftPanelWidth, setLeftPanelWidth] = useState(45);
@@ -59,14 +62,10 @@ export default function Editor() {
     source: 'code',
   });
   const historyRef = useRef({ past: [], future: [] });
-  const isHistoryActionRef = useRef(false);
   const editorAreaRef = useRef(null);
+  const isNewsletter = editingMode === 'newsletter';
 
   const recordHistory = useCallback((nextValue) => {
-    if (isHistoryActionRef.current) {
-      isHistoryActionRef.current = false;
-      return;
-    }
     if (nextValue === htmlCode) {
       return;
     }
@@ -86,14 +85,16 @@ export default function Editor() {
 
   const handleClean = useCallback(
     (options) => {
-      const cleanedHtml = cleanHtml(htmlCode, options);
+      const cleanedHtml = isNewsletter
+        ? formatNewsletterHtml(htmlCode)
+        : cleanHtml(htmlCode, options);
       if (cleanedHtml === htmlCode) {
         return;
       }
       recordHistory(cleanedHtml);
       setHtmlCode(cleanedHtml);
     },
-    [htmlCode, recordHistory],
+    [htmlCode, isNewsletter, recordHistory],
   );
 
   const handleUndo = useCallback(() => {
@@ -103,7 +104,6 @@ export default function Editor() {
     }
     const previousValue = past.pop();
     historyRef.current.future.unshift(htmlCode);
-    isHistoryActionRef.current = true;
     setHtmlCode(previousValue);
   }, [htmlCode]);
 
@@ -114,7 +114,6 @@ export default function Editor() {
     }
     const nextValue = future.shift();
     historyRef.current.past.push(htmlCode);
-    isHistoryActionRef.current = true;
     setHtmlCode(nextValue);
   }, [htmlCode]);
 
@@ -155,7 +154,7 @@ export default function Editor() {
   return (
     <div className="h-screen flex flex-col bg-gradient-to-br from-slate-100 to-slate-200">
       {/* Header */}
-      <header className="flex items-center justify-between px-6 py-3 bg-white border-b shadow-sm">
+      <header className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 px-4 sm:px-6 py-3 bg-white border-b shadow-sm">
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-2">
             <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-blue-500 to-indigo-600 flex items-center justify-center">
@@ -163,12 +162,32 @@ export default function Editor() {
             </div>
             <div>
               <h1 className="text-lg font-semibold text-slate-800">HTML Editor</h1>
-              <p className="text-xs text-slate-500">Real-time WYSIWYG editing</p>
+              <p className="text-xs text-slate-500">
+                {isNewsletter ? 'Source-preserving newsletter editing' : 'Real-time WYSIWYG editing'}
+              </p>
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+          <label className="flex items-center gap-2 text-xs text-slate-600">
+            <span className="sr-only sm:not-sr-only">Editing mode</span>
+            <select
+              aria-label="Editing mode"
+              value={editingMode}
+              onChange={(event) => setEditingMode(event.target.value)}
+              className="h-8 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-800"
+            >
+              <option value="general">General purpose</option>
+              <option value="newsletter">Newsletter safe</option>
+            </select>
+          </label>
+          {isNewsletter && activeView === 'preview' && (
+            <div className="flex gap-1">
+              <Button variant="outline" size="sm" onClick={() => downloadHtmlExport(htmlCode, 'html', editingMode)}>Download HTML</Button>
+              <Button variant="outline" size="sm" onClick={() => downloadHtmlExport(htmlCode, 'txt', editingMode)}>Download TXT</Button>
+            </div>
+          )}
           {/* View Toggle */}
           <Tabs value={activeView} onValueChange={setActiveView}>
             <TabsList className="bg-slate-100">
@@ -217,6 +236,7 @@ export default function Editor() {
           >
             <CodeEditor
               value={htmlCode}
+              mode={editingMode}
               onChange={handleCodeChange}
               onClean={handleClean}
               onCursorChange={handleCursorChange}
@@ -246,14 +266,23 @@ export default function Editor() {
             transition={{ duration: 0.3, ease: 'easeInOut' }}
             className="overflow-hidden"
           >
-            <PreviewPanel
-              html={htmlCode}
-              onHtmlChange={handlePreviewChange}
-              onUndo={handleUndo}
-              onRedo={handleRedo}
-              onCursorChange={handleCursorChange}
-              codeCursorIndex={cursorState.source === 'code' ? cursorState.index : null}
+            {isNewsletter ? (
+              <NewsletterPreview
+                html={htmlCode}
+                onHtmlChange={handlePreviewChange}
+                onUndo={handleUndo}
+                onRedo={handleRedo}
               />
+            ) : (
+              <PreviewPanel
+                html={htmlCode}
+                onHtmlChange={handlePreviewChange}
+                onUndo={handleUndo}
+                onRedo={handleRedo}
+                onCursorChange={handleCursorChange}
+                codeCursorIndex={cursorState.source === 'code' ? cursorState.index : null}
+              />
+            )}
           </motion.div>
         )}
       </div>
@@ -263,10 +292,12 @@ export default function Editor() {
         <div className="flex items-center gap-4">
           <span className="flex items-center gap-1">
             <Sparkles className="h-3 w-3 text-amber-500" />
-            Real-time sync enabled
+            {isNewsletter ? 'Newsletter-safe mode' : 'Real-time sync enabled'}
           </span>
         </div>
-        <span>Edit HTML on the left, see changes on the right instantly</span>
+        <span className="hidden sm:inline">
+          {isNewsletter ? 'HTML and TXT downloads both contain the newsletter source' : 'Edit HTML on the left, see changes on the right instantly'}
+        </span>
       </footer>
     </div>
   );

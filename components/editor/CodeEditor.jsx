@@ -3,14 +3,16 @@
 import React, { useRef, useEffect, useCallback, useState } from 'react';
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Copy, Download, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
 import { cleanOptionList, defaultCleanOptions } from "@/lib/cleanHtml";
+import { downloadHtmlExport } from "@/lib/htmlExport.mjs";
 
 export default function CodeEditor({
   value,
+  mode = 'general',
   onChange,
   onClean,
   onCursorChange,
@@ -21,6 +23,7 @@ export default function CodeEditor({
   const lineNumbersRef = useRef(null);
   const [cleanDialogOpen, setCleanDialogOpen] = useState(false);
   const [cleanOptions, setCleanOptions] = useState(() => ({ ...defaultCleanOptions }));
+  const isNewsletter = mode === 'newsletter';
 
   const lineCount = value.split('\n').length;
 
@@ -30,20 +33,18 @@ export default function CodeEditor({
     }
   }, []);
 
-  const handleCopy = () => {
-    navigator.clipboard.writeText(value);
-    toast.success('Code copied to clipboard');
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      toast.success('Code copied to clipboard');
+    } catch {
+      toast.error('Could not copy code. Try downloading the source instead.');
+    }
   };
 
-  const handleDownload = () => {
-    const blob = new Blob([value], { type: 'text/html' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'document.html';
-    a.click();
-    URL.revokeObjectURL(url);
-    toast.success('File downloaded');
+  const handleDownload = (format) => {
+    downloadHtmlExport(value, format, mode);
+    toast.success(`${format.toUpperCase()} download started`);
   };
 
   const handleDefaultOptions = () => {
@@ -103,7 +104,7 @@ export default function CodeEditor({
   return (
     <div className="flex flex-col h-full bg-slate-900 rounded-lg overflow-hidden">
       {/* Header */}
-      <div className="flex items-center justify-between px-4 py-2 bg-slate-800 border-b border-slate-700">
+      <div className="flex flex-wrap items-center justify-between gap-1 px-3 sm:px-4 py-2 bg-slate-800 border-b border-slate-700">
         <div className="flex items-center gap-2">
           <div className="flex gap-1.5">
             <div className="w-3 h-3 rounded-full bg-red-500" />
@@ -112,7 +113,7 @@ export default function CodeEditor({
           </div>
           <span className="text-slate-400 text-xs ml-2">HTML Source</span>
         </div>
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           <Button
             variant="ghost"
             size="sm"
@@ -126,27 +127,42 @@ export default function CodeEditor({
             variant="ghost"
             size="sm"
             className="h-7 px-2 text-slate-400 hover:text-white hover:bg-slate-700"
-            onClick={handleDownload}
+            onClick={() => handleDownload('html')}
           >
             <Download className="h-3.5 w-3.5 mr-1" />
-            <span className="text-xs">Download</span>
+            <span className="text-xs">{isNewsletter ? 'Download HTML' : 'Download'}</span>
           </Button>
+          {isNewsletter && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="h-7 px-2 text-slate-400 hover:text-white hover:bg-slate-700"
+              onClick={() => handleDownload('txt')}
+              title="Download the same HTML source as a UTF-8 text file"
+            >
+              <Download className="h-3.5 w-3.5 mr-1" />
+              <span className="text-xs">Download TXT</span>
+            </Button>
+          )}
           <Button
             variant="ghost"
             size="sm"
             className="h-7 px-2 text-slate-400 hover:text-emerald-300 hover:bg-slate-700"
-            onClick={() => setCleanDialogOpen(true)}
+            onClick={() => isNewsletter ? onClean?.() : setCleanDialogOpen(true)}
           >
             <Sparkles className="h-3.5 w-3.5 mr-1" />
-            <span className="text-xs">Clean</span>
+            <span className="text-xs">{isNewsletter ? 'Format newsletter' : 'Clean'}</span>
           </Button>
         </div>
       </div>
 
-      <Dialog open={cleanDialogOpen} onOpenChange={setCleanDialogOpen}>
+      {!isNewsletter && <Dialog open={cleanDialogOpen} onOpenChange={setCleanDialogOpen}>
         <DialogContent className="max-w-md">
           <DialogHeader>
             <DialogTitle className="text-slate-800">Cleaning Options</DialogTitle>
+            <DialogDescription>
+              These options can remove markup from general-purpose documents. Use newsletter-safe mode to preserve email code.
+            </DialogDescription>
           </DialogHeader>
           <div className="grid gap-3">
             {cleanOptionList.map((option) => (
@@ -186,7 +202,7 @@ export default function CodeEditor({
             </Button>
           </DialogFooter>
         </DialogContent>
-      </Dialog>
+      </Dialog>}
       
       {/* Editor Area */}
       <div className="flex flex-1 overflow-hidden">
@@ -214,6 +230,7 @@ export default function CodeEditor({
         {/* Code Area */}
         <textarea
           ref={textareaRef}
+          aria-label="HTML source"
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onScroll={syncScroll}
