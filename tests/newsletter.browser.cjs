@@ -83,9 +83,10 @@ test('newsletter desktop/mobile previews honor media queries; format, visual edi
   assert.ok(formatted.includes('<!-- ordinary body comment retained by default -->'));
 
   await heading.click();
-  const plainCopy = page.getByRole('textbox', { name: 'Edit newsletter text', exact: true });
-  await plainCopy.fill('Pagesa në çdo kohë');
-  await page.getByRole('button', { name: 'Apply text edit', exact: true }).click();
+  assert.equal(await page.getByText('Newsletter text block', { exact: true }).count(), 0);
+  await page.keyboard.press('Control+a');
+  await page.keyboard.insertText('Pagesa në ');
+  await page.keyboard.insertText('çdo kohë');
   const edited = formatted.replace('Pagesa të menjëhershme', 'Pagesa në çdo kohë');
   assert.equal(await source.inputValue(), edited, 'visual edit changes only the exact source text');
   await eventually(async () => assert.equal(await heading.textContent(), 'Pagesa në çdo kohë'));
@@ -144,4 +145,95 @@ test('general editor remains available and generic formatting obeys its comment 
   const cleaned = await source.inputValue();
   assert.ok(!cleaned.includes('keep me'));
   assert.ok(cleaned.includes('formatting'));
+}));
+
+test('in-frame formatting and link/image edits patch only their source element', { timeout: 35000 }, () => withPage(async ({ page, mode, source }) => {
+  await mode.selectOption({ label: 'Newsletter safe' });
+  await page.getByRole('button', { name: 'Element settings', exact: true }).waitFor();
+  const original = fixture.replace('</body>', '<img id="demo-image" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" width="32" height="32" alt="Shembull"></body>');
+  await source.fill(original);
+  const preview = page.frameLocator('iframe[title="Newsletter preview"]');
+  await preview.locator('#title-en').click();
+  await page.getByRole('button', { name: 'Italic', exact: true }).click();
+  await eventually(async () => assert.equal(await preview.locator('#title-en').evaluate((n) => getComputedStyle(n).fontStyle), 'italic'));
+  const formatting = await source.inputValue();
+  assert.ok(formatting.includes('<!--[if mso]><v:roundrect'));
+  assert.ok(formatting.includes('font-style: italic;'));
+
+  await page.getByRole('button', { name: 'Element settings', exact: true }).click();
+  await preview.locator('#cta-sq').click();
+  assert.ok((await preview.locator('body').textContent()).includes('Mëso më shumë'), 'selecting an anchor does not navigate away');
+  const linkField = page.getByRole('textbox', { name: 'Link URL', exact: true });
+  await linkField.fill('https://example.com/learn?lang=sq&type=demo');
+  await linkField.press('Enter');
+  await eventually(async () => assert.equal(await preview.locator('#cta-sq').getAttribute('href'), 'https://example.com/learn?lang=sq&type=demo'));
+  assert.ok((await source.inputValue()).includes('https://example.com/learn?lang=sq&amp;type=demo'));
+  await preview.locator('#demo-image').click();
+  const altField = page.getByRole('textbox', { name: 'Alternative text', exact: true });
+  await altField.fill('Pamje për shembull');
+  await altField.press('Enter');
+  await eventually(async () => assert.equal(await preview.locator('#demo-image').getAttribute('alt'), 'Pamje për shembull'));
+}));
+
+test('desktop and mobile match the exported HTML in both editing and clean preview', { timeout: 35000 }, () => withPage(async ({ page, mode, source }) => {
+  await mode.selectOption({ label: 'Newsletter safe' });
+  await page.getByRole('button', { name: 'Element settings', exact: true }).waitFor();
+  const mockAssets = (route) => route.request().url().endsWith('.css')
+    ? route.fulfill({ contentType: 'text/css', body: 'head#original-head ~ body #title-en { font-family: Georgia, serif; color: #233497 !important; letter-spacing: 0.4px; }' })
+    : route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="42" height="18"><rect width="42" height="18" fill="#5bbaaa"/></svg>' });
+  await page.route('https://newsletter-fixture.test/**', mockAssets);
+  const parityFixture = fixture
+    .replace('<head>', '<head id="original-head">')
+    .replace('</head>', '<link href="https://newsletter-fixture.test/news.css" rel="stylesheet"></head>')
+    .replace('</body>', '<img id="example-pixel" src="https://newsletter-fixture.test/artwork.svg" alt=""></body>');
+  await source.fill(parityFixture);
+  const rendered = page.locator('iframe[title="Newsletter preview"]');
+  const iframe = rendered.contentFrame();
+  await iframe.locator('#title-sq').waitFor();
+  assert.equal(await iframe.locator('head').getAttribute('id'), 'original-head');
+  assert.equal(await iframe.locator('#example-pixel').evaluate((n) => n.naturalWidth), 0);
+  await page.getByRole('checkbox', { name: 'Load external assets', exact: true }).check();
+  await eventually(async () => assert.equal(await iframe.locator('#example-pixel').evaluate((n) => n.naturalWidth), 42));
+  const [exported] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('button', { name: 'Download HTML', exact: true }).click(),
+  ]);
+  const exportedText = await readFile(await exported.path(), 'utf8');
+  assert.equal(exportedText, parityFixture);
+  await exported.delete();
+  const sample = (root) => {
+    const doc = root.ownerDocument;
+    const win = doc.defaultView;
+    return ['body', '#title-sq', '#title-en', '#cta-sq', 'table', 'td', '#example-pixel'].map((selector) => {
+      const node = doc.querySelector(selector);
+      const css = win.getComputedStyle(node);
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return [
+        x, y, width, height, css.fontFamily, css.fontSize, css.fontWeight, css.lineHeight,
+        css.padding, css.margin, css.letterSpacing, css.color, css.backgroundColor,
+        css.textAlign, css.borderCollapse, css.whiteSpace, css.overflowWrap, node.naturalWidth ?? null,
+      ];
+    });
+  };
+  const clean = await browser.newPage();
+  await clean.route('https://newsletter-fixture.test/**', mockAssets);
+  try {
+    for (const [label, expectedWidth] of [['Desktop', 800], ['Mobile', 375]]) {
+      await page.getByRole('button', { name: label, exact: true }).click();
+      const bounds = await rendered.boundingBox();
+      await clean.setViewportSize({ width: expectedWidth, height: Math.round(bounds.height) });
+      await clean.setContent(exportedText, { waitUntil: 'load' });
+      await Promise.all([page.bringToFront(), clean.evaluate(() => document.fonts.ready)]);
+      const expected = await clean.locator('body').evaluate(sample);
+      assert.match(expected[2][4], /Georgia/);
+      assert.equal(expected[2][11], 'rgb(35, 52, 151)');
+      const mediaWidth = await iframe.locator('body').evaluate((body) => body.ownerDocument.defaultView.innerWidth);
+      assert.equal(mediaWidth, expectedWidth);
+      assert.deepEqual(await iframe.locator('body').evaluate(sample), expected, label + ' edit view differs');
+      await page.getByRole('button', { name: 'Edit in preview', exact: true }).click();
+      await eventually(async () => assert.equal(await iframe.locator('body').evaluate((body) => body.ownerDocument.designMode), 'off'));
+      assert.deepEqual(await iframe.locator('body').evaluate(sample), expected, label + ' read-only view differs');
+      await page.getByRole('button', { name: 'Edit in preview', exact: true }).click();
+    }
+  } finally { await clean.close(); }
 }));

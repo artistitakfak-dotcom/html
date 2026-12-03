@@ -105,3 +105,34 @@ test('a stale visual source range is rejected without altering its replacement p
   const changed = fixture.replace('Instant payments', 'Instant transfers');
   assert.equal(replaceNewsletterText(changed, range, 'Wrong target'), changed);
 });
+
+test('visual attribute changes preserve surrounding source and reject stale elements', async () => {
+  const { mapNewsletterElements, updateNewsletterAttribute, previewPolicyInsertion } = await import('../lib/newsletterHtml.js');
+  const html = '<!doctype html><html lang="sq"><head data-x="1"><style>p{color:#222}</style></head><body><!--[if mso]><a href="keep">button</a><![endif]--><a HREF = \'old\' STYLE="font-size:12px;">Mëso</a><img width=32 alt="Old"></body></html>';
+  const entries = mapNewsletterElements(html);
+  assert.equal(entries.filter((node) => node.name === 'a').length, 1);
+  assert.equal(html.slice(0, previewPolicyInsertion(html)), '<!doctype html><html lang="sq"><head data-x="1">');
+  const anchor = entries.find((node) => node.name === 'a');
+  const expected = html.replace("HREF = 'old'", "HREF = 'https://example.com/a?x=3&amp;y=4'");
+  assert.equal(updateNewsletterAttribute(html, anchor, 'href', 'https://example.com/a?x=3&y=4'), expected);
+  assert.equal(updateNewsletterAttribute(expected, anchor, 'href', 'stale'), expected);
+  const image = entries.find((node) => node.name === 'img');
+  assert.equal(updateNewsletterAttribute(html, image, 'width', '100%'), html.replace('width=32', 'width="100%"'));
+  assert.equal(updateNewsletterAttribute(html, image, 'onclick', 'ignored'), html);
+});
+
+test('direct text changes keep entity escaping and adjust subsequent element offsets', async () => {
+  const { mapNewsletterElements, mapNewsletterText, updateNewsletterAttribute } = await import('../lib/newsletterHtml.js');
+  const { applyNewsletterCopy, deletionOffsets } = await import('../lib/newsletterPreviewEditing.js');
+  const source = '<p>Say <b>hello</b> now</p><img width="10">';
+  const binding = {
+    entries: mapNewsletterText(source).map((range) => ({ ...range, text: range.raw })),
+    elements: mapNewsletterElements(source),
+  };
+  const [first, second] = binding.entries;
+  const updated = applyNewsletterCopy(source, binding, [{ entry: first, text: 'Thuaj' }, { entry: second, text: '<Përshëndetje>' }]);
+  assert.equal(updated, '<p>Thuaj <b>&lt;Përshëndetje&gt;</b> now</p><img width="10">');
+  const image = binding.elements.find(({ name }) => name === 'img');
+  assert.equal(updateNewsletterAttribute(updated, image, 'width', '22'), updated.replace('width="10"', 'width="22"'));
+  assert.deepEqual(deletionOffsets('a🇦🇱b', 'a🇦🇱'.length, 'backward'), [1, 'a🇦🇱'.length]);
+});

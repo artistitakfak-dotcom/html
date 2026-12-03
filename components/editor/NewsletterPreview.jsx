@@ -2,175 +2,322 @@
 
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { mapNewsletterText, replaceNewsletterText } from '@/lib/newsletterHtml';
+import { updateNewsletterAttribute } from '@/lib/newsletterHtml';
+import {
+  applyNewsletterCopy, bindNewsletterNodes, deletionOffsets, renderNewsletterPreview, selectedNewsletterCopy,
+} from '@/lib/newsletterPreviewEditing';
 
 const VIEW_WIDTHS = { desktop: 800, mobile: 375 };
+const STYLE_FIELDS = [
+  ['Font family', 'font-family'], ['Font size', 'font-size'], ['Line height', 'line-height'],
+  ['Text color', 'color'], ['Background', 'background-color'], ['Alignment', 'text-align'],
+  ['Padding', 'padding'], ['Margin', 'margin'], ['Width', 'width'], ['Height', 'height'],
+];
+const OUTLOOK_CTA_NOTE = 'This template also has an Outlook-only button. If it is the same button, update its matching text or link in HTML.';
+const IMG_FIELDS = [['Image URL', 'src'], ['Alternative text', 'alt'], ['Image width attribute', 'width'], ['Image height attribute', 'height']];
 
-function previewSource(html, identifier, allowRemoteImages) {
-  let prefix = `newsletter-text-${identifier.replace(/[^\w-]/g, '')}-`;
-  while (html.includes(prefix)) prefix += '_';
-  const ranges = mapNewsletterText(html);
-  let marked = '';
-  let position = 0;
-  for (let i = 0; i < ranges.length; i += 1) {
-    const { tokenStart } = ranges[i];
-    marked += html.slice(position, tokenStart) + `<!--${prefix}${i}-->`;
-    position = tokenStart;
+function allowedUrl(value, name) {
+  try {
+    const url = new URL(value, 'https://newsletter.invalid/');
+    return ['https:', 'http:'].includes(url.protocol) ||
+      (name === 'href' && ['mailto:', 'tel:'].includes(url.protocol)) ||
+      (name === 'src' && /^data:image\/(?:png|jpeg|gif|webp|avif);/i.test(value));
+  } catch {
+    return false;
   }
-  marked += html.slice(position);
-
-  // Keep the original document type at the start. The policy precedes imported
-  // head content, even when the source is a fragment without a head.
-  const prologue = /^\uFEFF?(?:[\t\n\r\f ]|<!--[\s\S]*?-->)*(?:<!doctype\b[^>]*>)?/i.exec(marked)[0];
-  const policy = [
-    "default-src 'none'",
-    "script-src 'none'",
-    "style-src 'unsafe-inline'",
-    `img-src data:${allowRemoteImages ? ' https:' : ''}`,
-    'font-src data:',
-    "form-action 'none'",
-    "base-uri 'none'",
-  ].join('; ');
-  const protections = `<meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="referrer" content="no-referrer">`;
-  return {
-    html: marked.slice(0, prologue.length) + protections + marked.slice(prologue.length),
-    prefix,
-    ranges,
-  };
 }
 
-function decodedText(document, raw) {
-  const field = document.createElement('textarea');
-  field.innerHTML = raw.replaceAll('<', '&lt;');
-  return field.value.replace(/\r\n?/g, '\n');
-}
-
-function visibleText(document, node) {
-  const parent = node.parentElement;
-  if (!parent || !document.body.contains(parent)) return false;
-  if (document.defaultView.getComputedStyle(parent).visibility !== 'visible') return false;
-  const range = document.createRange();
-  range.selectNodeContents(node);
-  return Array.from(range.getClientRects()).some(({ width, height }) => width > 0 && height > 0);
-}
-
-function textAtPoint(document, event) {
-  return document.caretPositionFromPoint?.(event.clientX, event.clientY)?.offsetNode
-    ?? document.caretRangeFromPoint?.(event.clientX, event.clientY)?.startContainer;
+function PropertyField({ label, property, value, onSave }) {
+  return (
+    <label className="block min-w-0 text-xs text-slate-700">
+      {label}
+      <input
+        aria-label={label}
+        className="mt-1 w-full rounded border border-slate-300 bg-white px-2 py-1 text-xs"
+        defaultValue={value}
+        onBlur={(event) => {
+          if (event.currentTarget.value !== value) onSave(property, event.currentTarget.value);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur(); }
+          if (event.key === 'Escape') { event.currentTarget.value = value; event.currentTarget.blur(); }
+        }}
+      />
+    </label>
+  );
 }
 
 export default function NewsletterPreview({ html, onHtmlChange, onUndo, onRedo }) {
   const identifier = useId();
   const [viewport, setViewport] = useState('desktop');
-  const [allowRemoteImages, setAllowRemoteImages] = useState(false);
-  const [available, setAvailable] = useState([]);
-  const [selection, setSelection] = useState(null);
-  const [draft, setDraft] = useState('');
+  const [remote, setRemote] = useState(false);
+  const [editing, setEditing] = useState(true);
+  const [inspector, setInspector] = useState(false);
+  const [selected, setSelected] = useState(null);
   const [status, setStatus] = useState('');
+  const [revision, setRevision] = useState(0);
   const frameRef = useRef(null);
-  const cleanupRef = useRef(null);
-  const model = useMemo(
-    () => previewSource(html, identifier, allowRemoteImages),
-    [html, identifier, allowRemoteImages],
-  );
+  const runtime = useRef(null);
+  const reactModel = useMemo(() => {
+    const live = runtime.current;
+    if (live && live.source === html && live.model.remote === remote && live.revision === revision) return live.model;
+    return renderNewsletterPreview(html, identifier, remote);
+  }, [html, identifier, remote, revision]);
 
-  useEffect(() => () => cleanupRef.current?.(), []);
+  const mode = useRef(editing);
+  const send = useRef(onHtmlChange);
+  const undo = useRef(onUndo);
+  const redo = useRef(onRedo);
+  const recover = useRef(null);
+  send.current = onHtmlChange;
+  undo.current = onUndo;
+  redo.current = onRedo;
 
-  const selected = selection?.source === html ? selection : null;
-
-  function select(entry) {
-    setSelection({ ...entry, source: html });
-    setDraft(entry.text);
-    setStatus('');
+  function setEditable(doc, enabled) {
+    if (!doc?.body) return;
+    // Chromium's contenteditable attribute changes line wrapping and can
+    // expand tables. The iframe's designMode enables caret/input events
+    // without adding UA layout styles to the newsletter's elements.
+    doc.designMode = enabled ? 'on' : 'off';
   }
 
-  function apply(event) {
-    event.preventDefault();
-    if (!selected) return;
-    if (draft === selected.text) {
-      setStatus('No text changes.');
-      return;
+  useEffect(() => {
+    mode.current = editing;
+    setEditable(runtime.current?.doc, editing);
+    if (!editing) {
+      runtime.current?.doc.getSelection()?.removeAllRanges();
+      setSelected(null);
     }
-    const updated = replaceNewsletterText(html, selected.range, draft);
-    if (updated === html) {
-      setStatus('Could not apply this edit. Select the text again, or use the code editor.');
-      return;
-    }
-    setSelection(null);
-    setStatus('Text updated. The rest of the newsletter is unchanged.');
-    onHtmlChange(updated);
+  }, [editing]);
+
+  useEffect(() => () => runtime.current?.cleanup(), []);
+
+  function rememberView(live, elementIndex = selected?.index, caret = null) {
+    const win = live.doc.defaultView;
+    recover.current = { x: win?.scrollX ?? 0, y: win?.scrollY ?? 0, elementIndex, caret };
+  }
+
+  function rebuild(live, elementIndex, caret) {
+    rememberView(live, elementIndex, caret);
+    setRevision((n) => n + 1);
+  }
+
+  function choose(live, index) {
+    const element = live.binding.elementNodes.get(index);
+    if (!element) { setSelected(null); return; }
+    setSelected({ index, element, model: live.model });
   }
 
   function bindPreview() {
-    cleanupRef.current?.();
-    cleanupRef.current = null;
+    runtime.current?.cleanup();
     const doc = frameRef.current?.contentDocument;
     if (!doc?.body) {
-      setAvailable([]);
+      runtime.current = null;
+      setSelected(null);
+      return;
+    }
+    const model = reactModel;
+    const binding = bindNewsletterNodes(doc, model);
+    const live = { doc, model, binding, source: model.source, revision, cleanup: () => {} };
+    runtime.current = live;
+    let composing = null;
+    let writing = false;
+
+    function selectElement(event) {
+      event.preventDefault(); // imported links and forms never navigate
+      if (!mode.current) return;
+      let target = event.target;
+      while (target && !binding.byElement.has(target)) target = target.parentElement;
+      choose(live, binding.byElement.get(target));
+      setStatus('');
+    }
+
+    function placeCaret(entry, offset) {
+      const selection = doc.getSelection();
+      if (entry?.node.isConnected) selection?.setPosition(entry.node, entry.prefix.length + offset);
+    }
+
+    function apply(selection, insert, reset = false) {
+      if (!selection || !mode.current) return;
+      const { runs, start, end } = selection;
+      const first = runs[0];
+      const edits = runs.map((entry, index) => ({
+        entry,
+        text: (index === 0 ? entry.text.slice(0, start) + insert : '') +
+          (index === runs.length - 1 ? entry.text.slice(end) : ''),
+      }));
+      const updated = applyNewsletterCopy(live.source, binding, edits);
+      if (updated !== live.source) {
+        live.source = updated;
+        if (!reset) {
+          writing = true;
+          for (const { entry } of edits) entry.node.data = entry.prefix + entry.text + entry.suffix;
+          placeCaret(first, start + insert.length);
+          writing = false;
+        }
+        send.current(updated);
+        if (first.node.parentElement?.closest('a') && /<v:roundrect\b/i.test(updated)) setStatus(OUTLOOK_CTA_NOTE);
+      }
+      if (reset) {
+        const caret = first.text ? { start: first.start, offset: start + insert.length } : null;
+        rebuild(live, binding.byElement.get(first.node.parentElement), caret);
+      }
+    }
+
+    function copySelection() {
+      const selection = selectedNewsletterCopy(doc, binding);
+      if (!selection) setStatus('Click inside a text block to type. Use the HTML editor to change newsletter structure.');
+      return selection;
+    }
+
+    function beforeinput(event) {
+      if (event.isComposing || composing) return;
+      if (!event.cancelable) return;
+      event.preventDefault();
+      if (!mode.current) return;
+      if (event.inputType === 'historyUndo') { undo.current?.(); return; }
+      if (event.inputType === 'historyRedo') { redo.current?.(); return; }
+      const selection = copySelection();
+      if (!selection) return;
+      const type = event.inputType;
+      if (type === 'insertText' || type === 'insertReplacementText') {
+        if (typeof event.data === 'string') apply(selection, event.data.replace(/[\r\n]/g, ' '));
+      } else if (type.startsWith('delete')) {
+        if (selection.collapsed) {
+          const entry = selection.runs[0];
+          const target = event.getTargetRanges?.()[0];
+          const inside = target?.startContainer === entry.node && target.endContainer === entry.node;
+          const bounded = (n) => Math.max(0, Math.min(entry.text.length, n - entry.prefix.length));
+          if (inside) {
+            selection.start = bounded(target.startOffset);
+            selection.end = bounded(target.endOffset);
+          } else {
+            [selection.start, selection.end] = deletionOffsets(entry.text, selection.start, type.endsWith('Backward') ? 'backward' : 'forward');
+          }
+        }
+        apply(selection, '');
+      } else if (type === 'insertParagraph' || type === 'insertLineBreak') {
+        // A real break needs a source tag; don't silently change Outlook layout.
+        setStatus('Use the HTML editor for new paragraphs or line breaks.');
+      }
+    }
+
+    function paste(event) {
+      event.preventDefault();
+      const selection = copySelection();
+      const plain = event.clipboardData?.getData('text/plain');
+      if (selection && plain) apply(selection, plain.replace(/[\t\r\n]+/g, ' '));
+    }
+
+    function cut(event) {
+      const selection = copySelection();
+      if (!selection || selection.collapsed || !event.clipboardData) return;
+      event.preventDefault();
+      event.clipboardData.setData('text/plain', doc.getSelection().toString());
+      apply(selection, '');
+    }
+
+    function keydown(event) {
+      if (!mode.current) return;
+      const key = event.key.toLowerCase();
+      if ((event.ctrlKey || event.metaKey) && (key === 'z' || key === 'y')) {
+        event.preventDefault();
+        if (key === 'y' || event.shiftKey) redo.current?.();
+        else undo.current?.();
+      } else if ((event.ctrlKey || event.metaKey) && key === 'a') {
+        const entry = binding.byNode.get(doc.getSelection()?.anchorNode);
+        if (!entry) return;
+        event.preventDefault();
+        doc.getSelection().setBaseAndExtent(entry.node, entry.prefix.length,
+          entry.node, entry.prefix.length + entry.text.length);
+      } else if (event.key === 'Enter' && event.target.closest?.('a,button,input,select,textarea')) {
+        event.preventDefault();
+      }
+    }
+
+    function compositionstart() { composing = copySelection(); }
+    function compositionend(event) {
+      if (composing && event.data) apply(composing, event.data, true);
+      else rebuild(live, undefined, null);
+      composing = null;
+    }
+    function input(event) {
+      // Autocorrect/IME can cause non-cancelable native edits. Rebuild from
+      // source if anything ran outside the controlled editing path.
+      if (!writing && !composing && !event.isComposing) rebuild(live, undefined, null);
+    }
+
+    const no = (event) => event.preventDefault();
+    const handlers = { click: selectElement, auxclick: no, submit: no, drop: no, dragstart: no,
+      beforeinput, input, paste, cut, keydown, compositionstart, compositionend };
+    for (const [type, handler] of Object.entries(handlers)) doc.addEventListener(type, handler, true);
+    live.cleanup = () => {
+      for (const [type, handler] of Object.entries(handlers)) doc.removeEventListener(type, handler, true);
+    };
+    setEditable(doc, mode.current);
+    const saved = recover.current;
+    recover.current = null;
+    if (saved) {
+      doc.defaultView.scrollTo(saved.x, saved.y);
+      choose(live, saved.elementIndex);
+      if (saved.caret) {
+        doc.body.focus({ preventScroll: true });
+        placeCaret(binding.entries.find(({ start }) => start === saved.caret.start), saved.caret.offset);
+      }
+    } else setSelected(null);
+  }
+
+  const live = runtime.current;
+  const target = editing && selected?.model === live?.model ? selected?.element : null;
+  const properties = target?.localName === 'img' ? IMG_FIELDS : target?.localName === 'a' ? [['Link URL', 'href']] : [];
+
+  function save(property, value, attribute = false) {
+    const current = runtime.current;
+    if (!target || current?.model !== selected.model) return;
+    const element = current.binding.elements[selected.index];
+    const clean = value.trim();
+    if (attribute && ((['href', 'src'].includes(property) && clean && !allowedUrl(clean, property)) ||
+        (['width', 'height'].includes(property) && clean && !/^\d+%?$/.test(clean)))) {
+      setStatus('That URL or dimension is not valid. Nothing changed.');
       return;
     }
 
-    const entries = [];
-    const byNode = new WeakMap();
-    const walk = doc.createTreeWalker(doc.body, 128); // SHOW_COMMENT
-    while (walk.nextNode()) {
-      const comment = walk.currentNode;
-      if (!comment.data.startsWith(model.prefix)) continue;
-      const suffix = comment.data.slice(model.prefix.length);
-      if (!/^\d+$/.test(suffix)) continue;
-      const index = Number(suffix);
-      const range = model.ranges[index];
-      const node = comment.nextSibling;
-      if (!range || node?.nodeType !== 3) continue;
-      const token = decodedText(doc, html.slice(range.tokenStart, range.tokenEnd));
-      const text = decodedText(doc, range.raw);
-      // If the browser repaired malformed HTML and moved/merged this token,
-      // editing that visual node would be ambiguous. Fail closed.
-      if (!text.trim() || node.nodeValue !== token) continue;
-      const entry = { index, range, node, text };
-      entries.push(entry);
-      byNode.set(node, entry);
-    }
-
-    function updateAvailable() {
-      setAvailable(entries.filter(({ node }) => visibleText(doc, node)));
-    }
-
-    function click(event) {
-      event.preventDefault();
-      event.stopPropagation();
-      let entry = byNode.get(textAtPoint(doc, event));
-      if (!entry) {
-        const candidates = entries.filter(({ node }) => (
-          event.target.contains?.(node) && visibleText(doc, node)
-        ));
-        if (candidates.length === 1) [entry] = candidates;
+    let updated = current.source;
+    if (attribute) updated = updateNewsletterAttribute(current.source, element, property, clean);
+    else {
+      const important = /\s*!important\s*$/i.test(clean);
+      const css = clean.replace(/\s*!important\s*$/i, '').trim();
+      if (!css || !current.doc.defaultView.CSS.supports(property, css) || /[{};]/.test(css)) {
+        setStatus('Enter a valid CSS value, such as 16px, #174d33 or center.');
+        return;
       }
-      if (entry && visibleText(doc, entry.node)) select(entry);
+      const existing = target.getAttribute('style') ?? '';
+      const addSeparator = existing.trim() && !existing.trimEnd().endsWith(';') ? ';' : '';
+      const priority = important || target.style.getPropertyPriority(property) === 'important' ? ' !important' : '';
+      updated = updateNewsletterAttribute(current.source, element, 'style', `${existing}${addSeparator} ${property}: ${css}${priority};`);
     }
-
-    function stopNavigation(event) {
-      if (event.type !== 'keydown' || (
-        ['Enter', ' '].includes(event.key) && event.target.closest?.('a, button, input, select, textarea')
-      )) event.preventDefault();
+    if (updated !== current.source) {
+      rememberView(current, selected.index);
+      send.current(updated);
+      setStatus(property === 'href' && /<v:roundrect\b/i.test(updated) ? OUTLOOK_CTA_NOTE : 'Updated the selected element.');
     }
+  }
 
-    const blocked = ['auxclick', 'submit', 'beforeinput', 'drop', 'keydown'];
-    doc.addEventListener('click', click, true);
-    blocked.forEach((event) => doc.addEventListener(event, stopNavigation, true));
-    doc.defaultView.addEventListener('resize', updateAvailable);
-    updateAvailable();
+  function format(property, value, alternative) {
+    if (!target) { setStatus('Click an element in the preview first.'); return; }
+    const computed = target.ownerDocument.defaultView.getComputedStyle(target).getPropertyValue(property);
+    const selectedValue = property === 'font-weight' ? parseInt(computed, 10) >= 600 : computed.includes(value);
+    save(property, selectedValue ? alternative : value);
+  }
 
-    cleanupRef.current = () => {
-      doc.removeEventListener('click', click, true);
-      blocked.forEach((event) => doc.removeEventListener(event, stopNavigation, true));
-      doc.defaultView?.removeEventListener('resize', updateAvailable);
-    };
+  function selectParent() {
+    if (!target || !live) return;
+    let parent = target.parentElement;
+    while (parent && !live.binding.byElement.has(parent)) parent = parent.parentElement;
+    if (parent) choose(live, live.binding.byElement.get(parent));
   }
 
   const width = VIEW_WIDTHS[viewport];
-  const shownEntries = available.filter(({ range }) => html.slice(range.start, range.end) === range.raw);
-
   return (
     <section className="flex h-full min-w-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white">
       <div className="border-b bg-slate-50 px-3 py-2">
@@ -181,22 +328,51 @@ export default function NewsletterPreview({ html, onHtmlChange, onUndo, onRedo }
             <Button size="sm" variant={viewport === 'mobile' ? 'default' : 'outline'} aria-pressed={viewport === 'mobile'} onClick={() => setViewport('mobile')}>Mobile</Button>
           </div>
           <span className="text-xs text-slate-500">{width} px</span>
+          <Button size="sm" variant={editing ? 'default' : 'outline'} aria-pressed={editing} onClick={() => setEditing(!editing)}>Edit in preview</Button>
           <Button size="sm" variant="ghost" onClick={onUndo}>Undo</Button>
           <Button size="sm" variant="ghost" onClick={onRedo}>Redo</Button>
           <label className="flex items-center gap-1.5 text-xs text-slate-700">
-            <input type="checkbox" checked={allowRemoteImages} onChange={(event) => setAllowRemoteImages(event.target.checked)} />
-            Load remote images
+            <input type="checkbox" checked={remote} onChange={(event) => {
+              if (live) rememberView(live);
+              setRemote(event.target.checked);
+            }} />
+            Load external assets
           </label>
         </div>
-        <p className="pt-1 text-xs text-slate-600">Click text to edit the copy without changing its layout. Use the code editor for styling and structure. This browser preview is not an Outlook rendering test.</p>
+        {editing && (
+          <div className="flex flex-wrap items-center gap-1 pt-1.5" role="group" aria-label="Format selected element">
+            <Button size="sm" variant="outline" aria-label="Bold" onClick={() => format('font-weight', 'bold', 'normal')}><b>B</b></Button>
+            <Button size="sm" variant="outline" aria-label="Italic" onClick={() => format('font-style', 'italic', 'normal')}><i>I</i></Button>
+            <Button size="sm" variant="outline" aria-label="Underline" onClick={() => format('text-decoration', 'underline', 'none')}><u>U</u></Button>
+            <Button size="sm" variant="outline" aria-expanded={inspector} onClick={() => setInspector(!inspector)}>Element settings</Button>
+            {target && <span className="text-xs text-slate-600">Selected: &lt;{target.localName}&gt;{target.id ? ` #${target.id}` : ''}</span>}
+            {target && <Button size="sm" variant="ghost" onClick={selectParent}>Select parent</Button>}
+          </div>
+        )}
+        {editing && inspector && (
+          target
+            ? <div key={`${selected.index}:${reactModel.source}`} className="mt-2 grid max-h-40 grid-cols-2 gap-2 overflow-auto sm:grid-cols-3 xl:grid-cols-4">
+                {STYLE_FIELDS.map(([label, property]) => <PropertyField key={property} label={label} property={property}
+                  value={target.style.getPropertyValue(property) || target.ownerDocument.defaultView.getComputedStyle(target).getPropertyValue(property)}
+                  onSave={save} />)}
+                {properties.map(([label, property]) => <PropertyField key={property} label={label} property={property}
+                  value={target.getAttribute(property) ?? ''} onSave={(name, value) => save(name, value, true)} />)}
+              </div>
+            : <p className="pt-1 text-xs text-slate-600">Click a text block, image or table cell to edit its settings.</p>
+        )}
+        <p className="pt-1 text-xs text-slate-600">
+          {editing ? 'Click the newsletter and type. Change styles, spacing, links and images above. Edit table structure and Outlook-only markup in HTML.'
+            : 'Browser view of the newsletter. Email clients, including classic Outlook, can render the same HTML differently.'}
+        </p>
+        {status && <p role="status" className="pt-1 text-xs text-slate-600">{status}</p>}
       </div>
-
       <div className="min-h-0 flex-1 overflow-auto bg-slate-100 p-2">
         <div className="mx-auto h-full min-h-40" style={{ width }}>
           <iframe
+            key={revision}
             ref={frameRef}
             title="Newsletter preview"
-            srcDoc={model.html}
+            srcDoc={reactModel.html}
             sandbox="allow-same-origin"
             referrerPolicy="no-referrer"
             width={width}
@@ -204,39 +380,6 @@ export default function NewsletterPreview({ html, onHtmlChange, onUndo, onRedo }
             onLoad={bindPreview}
           />
         </div>
-      </div>
-
-      <div className="max-h-[42%] shrink-0 space-y-2 overflow-auto border-t bg-white px-3 py-2">
-        <label className="block text-xs font-semibold text-slate-700">
-          Newsletter text block
-          <select
-            className="mt-1 block w-full rounded border border-slate-300 bg-white px-2 py-1.5 text-sm font-normal"
-            value={selected?.index ?? ''}
-            onChange={(event) => {
-              const value = event.target.value;
-              const entry = shownEntries.find(({ index }) => String(index) === value);
-              if (entry) select(entry);
-              else setSelection(null);
-            }}
-          >
-            <option value="">Select visible text</option>
-            {shownEntries.map(({ index, text }) => (
-              <option value={index} key={index}>{text.trim().replace(/\s+/g, ' ').slice(0, 100)}</option>
-            ))}
-          </select>
-        </label>
-
-        {selected && (
-          <form onSubmit={apply} className="space-y-1.5">
-            <label className="block text-xs font-semibold text-slate-700">
-              Edit newsletter text
-              <textarea rows={2} className="mt-1 block w-full rounded border border-slate-300 px-2 py-1.5 text-sm font-normal" value={draft} onChange={(event) => setDraft(event.target.value)} />
-            </label>
-            <Button size="sm" type="submit">Apply text edit</Button>
-            <Button size="sm" variant="ghost" type="button" onClick={() => setSelection(null)}>Cancel</Button>
-          </form>
-        )}
-        {status && <p role="status" className="text-xs text-slate-600">{status}</p>}
       </div>
     </section>
   );

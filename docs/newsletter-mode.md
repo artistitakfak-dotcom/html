@@ -8,13 +8,27 @@ preview widths does not regenerate it.
   without changing copy, attributes or email-specific markup. It leaves
   ambiguous whitespace and already compact markup alone. It does not strip
   comments, CSS, table markup, styles, links or images.
-- Click copy in the preview, or select it from **Newsletter text block**. Apply
-  the edit to change only that text in the source. Use **HTML Source** for
-  structural edits, inline styles, link destinations and Outlook-only copy.
-- **Desktop** and **Mobile** render at 800px and 375px in an isolated browser
-  frame. Remote images are off by default. These previews exercise responsive
-  CSS; they are not Outlook, Gmail or Apple Mail simulations. Preview restrictions
-  affect rendering only, not the source or the downloads.
+- Click directly on the preview and type. Editing and pasting text never
+  regenerate the document. Selection across inline formatting preserves the
+  original tags. Use Undo or Redo to step through changes.
+- Click a heading, image, link, table cell, or other visible element to select
+  it. The toolbar formats the selected element. **Element settings** changes
+  typography, colors, spacing, size, link destinations, and image attributes.
+  **Select parent** moves from nested text to its containing cell, table, or
+  other element. Use HTML Source for structural changes, line-break markup,
+  advanced CSS, and classic Outlook-only content. For a button with both
+  a visible HTML link and an Outlook VML version, update the matching VML text
+  or URL in HTML Source as well.
+- **Desktop** and **Mobile** render at 800 px and 375 px in an isolated
+  browser frame. Turn off **Edit in preview** for a clean reading view.
+  External HTTPS images, stylesheets, and fonts are opt-in. The sandbox
+  blocks scripts, forms, and link navigation. Restrictions affect the
+  preview only; exports retain the original URLs and markup. Use fully
+  qualified HTTPS asset URLs when testing a newsletter.
+- These are browser previews, not Outlook, Gmail or Apple Mail simulations.
+  The regression suite checks that the preview and exported HTML agree at
+  the same viewport width on element geometry, spacing, fonts, colors,
+  alignment, and image sizing.
 - **Download HTML** and **Download TXT** export the same UTF-8 HTML source under
   different extensions. TXT is for code handoff, not a plain-text email version.
 - **General purpose** keeps the original visual controls, including table and
