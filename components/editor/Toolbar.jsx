@@ -67,6 +67,7 @@ function ToolbarButton({ icon: Icon, tooltip, onClick, active }) {
         <TooltipTrigger asChild>
           <Button
             type="button"
+            aria-label={tooltip}
             variant={active ? "secondary" : "ghost"}
             size="sm"
             className="h-8 w-8 p-0"

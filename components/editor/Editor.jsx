@@ -16,6 +16,7 @@ import CodeEditor from '@/components/editor/CodeEditor';
 import PreviewPanel from '@/components/editor/PreviewPanel';
 import NewsletterPreview from '@/components/editor/NewsletterPreview';
 import { cleanHtml, formatNewsletterHtml } from "@/lib/cleanHtml";
+import { printNewsletterPdf } from '@/lib/newsletterPdf';
 import { downloadHtmlExport } from "@/lib/htmlExport.mjs";
 
 const defaultHtml = `<h2>Welcome To The HTML Editor!</h2>
@@ -51,6 +52,8 @@ const defaultHtml = `<h2>Welcome To The HTML Editor!</h2>
 
 export default function Editor() {
   const [htmlCode, setHtmlCode] = useState(defaultHtml);
+  const [pdfBusy, setPdfBusy] = useState(false);
+  const [pdfStatus, setPdfStatus] = useState('');
   const [editingMode, setEditingMode] = useState('general');
   const [leftPanelCollapsed, setLeftPanelCollapsed] = useState(false);
   const [activeView, setActiveView] = useState('split');
@@ -126,6 +129,19 @@ export default function Editor() {
     }));
   }, []);
 
+  const handlePdf = async () => {
+    setPdfBusy(true);
+    setPdfStatus('Loading newsletter assets. In the print dialog, choose Save as PDF with Background graphics on and Headers and footers off.');
+    try {
+      await printNewsletterPdf(htmlCode, { width: 800 });
+      setPdfStatus('Choose Save as PDF in the print dialog. For matching colors, turn on Background graphics and turn off Headers and footers.');
+    } catch (error) {
+      setPdfStatus(error instanceof Error ? error.message : 'Could not open PDF export.');
+    } finally {
+      setPdfBusy(false);
+    }
+  };
+
   const handleDividerMouseDown = useCallback((event) => {
     event.preventDefault();
     setIsResizing(true);
@@ -188,6 +204,7 @@ export default function Editor() {
               <Button variant="outline" size="sm" onClick={() => downloadHtmlExport(htmlCode, 'txt', editingMode)}>Download TXT</Button>
             </div>
           )}
+          <Button size="sm" variant="outline" aria-label="Export PDF" aria-busy={pdfBusy} disabled={pdfBusy || !htmlCode.trim()} onClick={handlePdf}>{pdfBusy ? 'Preparing PDF…' : 'Export PDF'}</Button>
           {/* View Toggle */}
           <Tabs value={activeView} onValueChange={setActiveView}>
             <TabsList className="bg-slate-100">
@@ -221,6 +238,11 @@ export default function Editor() {
         </div>
       </header>
 
+      {pdfStatus && (
+        <div role="status" className="shrink-0 border-b bg-slate-50 px-4 py-2 text-sm text-slate-700">
+          {pdfStatus}
+        </div>
+      )}
       {/* Main Editor Area */}
       <div ref={editorAreaRef} className="flex-1 flex overflow-hidden p-4 gap-4">
         {/* Code Editor Panel */}

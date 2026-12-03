@@ -136,3 +136,13 @@ test('direct text changes keep entity escaping and adjust subsequent element off
   assert.equal(updateNewsletterAttribute(updated, image, 'width', '22'), updated.replace('width="10"', 'width="22"'));
   assert.deepEqual(deletionOffsets('a🇦🇱b', 'a🇦🇱'.length, 'backward'), [1, 'a🇦🇱'.length]);
 });
+
+test('inserted artwork has a safe URL, aspect-ratio styling and an Outlook width fallback', async () => {
+  const { buildNewsletterImage, fittedImageWidth } = await import('../lib/newsletterImages.js');
+  const w = fittedImageWidth(2400, 620, 1600);
+  assert.equal(w, 620);
+  assert.equal(fittedImageWidth('', 620, 100), 100);
+  assert.equal(buildNewsletterImage('javascript:alert(1)', 'No', w), '');
+  const markup = buildNewsletterImage('https://example.com/photo?q=1&x=2', '"Shembull"', w);
+  assert.equal(markup, '<img src="https://example.com/photo?q=1&amp;x=2" alt="&quot;Shembull&quot;" width="620" style="display:block;width:100%;max-width:620px;height:auto;">');
+});

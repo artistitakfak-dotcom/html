@@ -237,3 +237,107 @@ test('desktop and mobile match the exported HTML in both editing and clean previ
     }
   } finally { await clean.close(); }
 }));
+
+test('added newsletter artwork fits its cell on desktop and mobile without stretching', { timeout: 35000 }, () => withPage(async ({ page, mode, source }) => {
+  await page.route('https://artwork-fixture.test/**', (route) => route.fulfill({
+    contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="800"><rect width="1600" height="800" fill="#08734c"/></svg>',
+  }));
+  await mode.selectOption({ label: 'Newsletter safe' });
+  await page.getByRole('button', { name: 'Add image', exact: true }).waitFor();
+  await source.fill(fixture);
+  const preview = page.frameLocator('iframe[title="Newsletter preview"]');
+  await preview.locator('#copy-sq').click();
+  await page.getByRole('button', { name: 'Add image', exact: true }).click();
+  await page.getByRole('textbox', { name: 'HTTPS image URL' }).fill('https://artwork-fixture.test/hero.svg');
+  await page.getByRole('textbox', { name: 'Alternative text' }).fill('Ilustrim');
+  await page.getByRole('spinbutton', { name: 'Maximum width (px)' }).fill('2500');
+  await page.getByRole('button', { name: 'Insert image', exact: true }).click();
+  await page.getByRole('checkbox', { name: 'Load external assets' }).check();
+
+  const image = preview.locator('#copy-sq img[alt="Ilustrim"]');
+  const box = () => image.evaluate((img) => {
+    const { width, height, right } = img.getBoundingClientRect();
+    const paragraph = img.closest('p').getBoundingClientRect();
+    return { width, height, right, parentRight: paragraph.right, natural: img.naturalWidth };
+  });
+  await eventually(async () => assert.equal((await box()).natural, 1600));
+  const desktop = await box();
+  await page.getByRole('button', { name: 'Mobile', exact: true }).click();
+  await eventually(async () => {
+    const mobile = await box();
+    assert.ok(desktop.width > mobile.width);
+    assert.ok(mobile.right <= mobile.parentRight + 0.1);
+    assert.ok(mobile.width <= 375);
+    assert.ok(Math.abs(mobile.width / mobile.height - 2) < 0.01);
+  });
+  const result = await source.inputValue();
+  const inserted = /<img src="https:\/\/artwork-fixture.test\/hero\.svg"[^>]+>/.exec(result)?.[0];
+  assert.ok(inserted);
+  assert.match(inserted, /width="\d+" style="display:block;width:100%;max-width:\d+px;height:auto;"/);
+  assert.equal(result.replace(inserted, ''), fixture, 'adding an image did not touch tables, CSS or Outlook markup');
+}));
+
+test('fit an existing image removes fixed height and keeps the aspect ratio', { timeout: 35000 }, () => withPage(async ({ page, mode, source }) => {
+  await page.route('https://artwork-fixture.test/**', (route) => route.fulfill({
+    contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="300"><rect width="900" height="300" fill="#08734c"/></svg>',
+  }));
+  await mode.selectOption({ label: 'Newsletter safe' });
+  await page.getByRole('button', { name: 'Add image', exact: true }).waitFor();
+  await source.fill(fixture.replace('</h2>', '</h2><img id="too-big" width="1600" height="1600" src="https://artwork-fixture.test/hero.svg" style="border:1px solid #ccc;" alt="Preview image">'));
+  await page.getByRole('checkbox', { name: 'Load external assets' }).check();
+  const img = page.frameLocator('iframe[title="Newsletter preview"]').locator('#too-big');
+  await img.click({ position: { x: 10, y: 10 } });
+  await page.getByRole('button', { name: 'Fit image', exact: true }).click();
+  await page.getByRole('button', { name: 'Mobile', exact: true }).click();
+  await eventually(async () => {
+    assert.equal(await img.getAttribute('height'), null);
+    const dimensions = await img.evaluate((el) => ({ w: el.clientWidth, h: el.clientHeight }));
+    assert.ok(dimensions.w > 0 && dimensions.w <= 375);
+    assert.ok(Math.abs(dimensions.w / dimensions.h - 3) < 0.08);
+    assert.match(await img.getAttribute('style'), /border:1px solid #ccc;/);
+  });
+}));
+
+test('uploading a newsletter image puts its bytes in the HTML without loading external assets', { timeout: 35000 }, () => withPage(async ({ page, mode, source }) => {
+  await mode.selectOption({ label: 'Newsletter safe' });
+  await page.getByRole('button', { name: 'Add image', exact: true }).waitFor();
+  await source.fill(fixture);
+  const preview = page.frameLocator('iframe[title="Newsletter preview"]');
+  await preview.locator('#copy-en').click();
+  await page.getByRole('button', { name: 'Add image', exact: true }).click();
+  await page.getByLabel('Or upload a file').setInputFiles({
+    name: 'pixel.gif',
+    mimeType: 'image/gif',
+    buffer: Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'),
+  });
+  await page.getByRole('textbox', { name: 'Alternative text' }).fill('Embedded');
+  await page.getByRole('button', { name: 'Insert image', exact: true }).click();
+  const image = preview.locator('#copy-en img[alt="Embedded"]');
+  await image.waitFor();
+  assert.equal(await image.getAttribute('width'), '1');
+  assert.match(await source.inputValue(), /src="data:image\/gif;base64,/);
+  assert.equal(await page.getByRole('checkbox', { name: 'Load external assets' }).isChecked(), false);
+}));
+
+test('general-purpose image insertion also sets a responsive width', { timeout: 35000 }, () => withPage(async ({ page, source }) => {
+  await page.route('https://artwork-fixture.test/**', (route) => route.fulfill({
+    contentType: 'image/svg+xml',
+    body: '<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="800"><rect width="1600" height="800" fill="#08734c"/></svg>',
+  }));
+  await source.fill('<table style="width: 240px"><tr><td>Image goes here</td></tr></table>');
+  await page.locator('[contenteditable=true] td').click();
+  page.once('dialog', (dialog) => dialog.accept('https://artwork-fixture.test/hero.svg'));
+  await page.getByRole('button', { name: 'Insert Image', exact: true }).click();
+  const image = page.locator('[contenteditable=true] td img');
+  await image.waitFor();
+  const html = await source.inputValue();
+  const width = Number(await image.getAttribute('width'));
+  assert.ok(width > 0 && width <= 240);
+  assert.match(html, /max-width:\s*\d+px/);
+  await eventually(async () => {
+    const ratio = await image.evaluate((img) => img.clientWidth / img.clientHeight);
+    assert.ok(Math.abs(ratio - 2) < 0.02);
+  });
+}));

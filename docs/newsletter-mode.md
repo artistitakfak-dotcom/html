@@ -29,6 +29,17 @@ preview widths does not regenerate it.
   The regression suite checks that the preview and exported HTML agree at
   the same viewport width on element geometry, spacing, fonts, colors,
   alignment, and image sizing.
+- For a new image, select a paragraph, cell, or nearby image, then use
+  **Add image**. Use an HTTPS URL or upload an image from your computer. New
+  images have an explicit fallback width for old email clients, scale down
+  to fit that content area and keep their aspect ratio on narrow screens.
+  Use **Fit image** to fix an existing image without changing other images.
+- **Export PDF** loads the newsletter and its HTTPS or embedded images in
+  an isolated local frame at desktop width. In the browser print dialog,
+  select **Save as PDF**, enable **Background graphics**, and disable
+  **Headers and footers**. Images that render in the print view are part of
+  the PDF itself. Use fully qualified HTTPS URLs for hosted assets. PDF is
+  paginated browser output, not a rendering of Outlook-only conditionals.
 - **Download HTML** and **Download TXT** export the same UTF-8 HTML source under
   different extensions. TXT is for code handoff, not a plain-text email version.
 - **General purpose** keeps the original visual controls, including table and
@@ -49,3 +60,4 @@ npm run test:browser
 The browser runner defaults to `http://127.0.0.1:3000`. Set `BASE_URL` for a
 different port or `CHROMIUM_PATH` for an existing Chromium executable. The
 included newsletter is synthetic and contains no customer or production data.
+The PDF checks use Poppler tools (`pdfimages`, `pdftotext`, and `pdftoppm`).

@@ -2,11 +2,13 @@
 
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { updateNewsletterAttribute } from '@/lib/newsletterHtml';
+import { mapNewsletterElements, newsletterImageInsertionPoint, updateNewsletterAttribute } from '@/lib/newsletterHtml';
+import { buildNewsletterImage, fittedImageWidth, imageSpace, newsletterImageSource, readNewsletterImage } from '@/lib/newsletterImages';
 import {
   applyNewsletterCopy, bindNewsletterNodes, deletionOffsets, renderNewsletterPreview, selectedNewsletterCopy,
 } from '@/lib/newsletterPreviewEditing';
 
+const IMAGE_CONTAINER = 'body,td,th,p,div,li,blockquote,section,figure,h1,h2,h3,h4,h5,h6';
 const VIEW_WIDTHS = { desktop: 800, mobile: 375 };
 const STYLE_FIELDS = [
   ['Font family', 'font-family'], ['Font size', 'font-size'], ['Line height', 'line-height'],
@@ -53,6 +55,8 @@ export default function NewsletterPreview({ html, onHtmlChange, onUndo, onRedo }
   const [remote, setRemote] = useState(false);
   const [editing, setEditing] = useState(true);
   const [inspector, setInspector] = useState(false);
+  const [addingImage, setAddingImage] = useState(false);
+  const [insertingImage, setInsertingImage] = useState(false);
   const [selected, setSelected] = useState(null);
   const [status, setStatus] = useState('');
   const [revision, setRevision] = useState(0);
@@ -310,6 +314,75 @@ export default function NewsletterPreview({ html, onHtmlChange, onUndo, onRedo }
     save(property, selectedValue ? alternative : value);
   }
 
+  async function insertImage(event) {
+    event.preventDefault();
+    const current = runtime.current;
+    if (!current) return;
+    const capturedSource = current.source;
+    const form = new FormData(event.currentTarget);
+    const file = form.get('image-file');
+    const chosen = target?.localName === 'img' ? target : target?.closest(IMAGE_CONTAINER);
+    const index = current.binding.byElement.get(chosen);
+    const item = index == null ? null : current.binding.elements[index];
+    const location = newsletterImageInsertionPoint(capturedSource, item);
+    if (location < 0) { setStatus('Choose the insertion point again. No image was added.'); return; }
+    setInsertingImage(true);
+    try {
+      const url = file?.size ? await readNewsletterImage(file) : newsletterImageSource(form.get('image-url'));
+      if (!url) throw new Error('Enter an HTTPS image URL or choose an image file.');
+      if (runtime.current !== current || current.source !== capturedSource) {
+        throw new Error('The newsletter changed while reading the image. Choose its insertion point again.');
+      }
+      const limit = imageSpace(chosen ?? current.doc.body, width);
+      let natural = 0;
+      if (url.startsWith('data:')) {
+        const image = new current.doc.defaultView.Image();
+        image.src = url;
+        await image.decode();
+        natural = image.naturalWidth;
+      }
+      if (runtime.current !== current || current.source !== capturedSource) {
+        throw new Error('The newsletter changed while reading the image. Choose its insertion point again.');
+      }
+      const pixels = fittedImageWidth(form.get('image-width'), limit, natural);
+      const markup = buildNewsletterImage(url, String(form.get('image-alt') ?? ''), pixels);
+      if (!markup) throw new Error('Could not insert this image.');
+      const updated = capturedSource.slice(0, location) + markup + capturedSource.slice(location);
+      rememberView(current, undefined);
+      setAddingImage(false);
+      send.current(updated);
+      setStatus(url.startsWith('https:') && !remote
+        ? 'Image added. Turn on Load external assets to see it in the preview.'
+        : 'Image added. It will shrink to fit on narrower screens.');
+    } catch (error) {
+      setStatus(error instanceof Error ? error.message : 'Could not add the image.');
+    } finally {
+      setInsertingImage(false);
+    }
+  }
+
+  function fitSelectedImage() {
+    const current = runtime.current;
+    if (target?.localName !== 'img' || current?.model !== selected.model) return;
+    const original = current.source;
+    const cap = imageSpace(target.parentElement, width);
+    const preferred = target.getAttribute('width');
+    const natural = target.naturalWidth;
+    const preferredPixels = /^\d+$/.test(preferred ?? '') ? Number(preferred) : 0;
+    const pixels = fittedImageWidth(preferredPixels, cap, natural);
+    const existing = target.getAttribute('style')?.trim() ?? '';
+    const separator = existing && !existing.endsWith(';') ? ';' : '';
+    let updated = updateNewsletterAttribute(original, current.binding.elements[selected.index], 'style',
+      `${existing}${separator} width:100% !important;min-width:0 !important;max-width:${pixels}px !important;height:auto !important;`);
+    updated = updateNewsletterAttribute(updated, mapNewsletterElements(updated)[selected.index], 'width', String(pixels));
+    updated = updateNewsletterAttribute(updated, mapNewsletterElements(updated)[selected.index], 'height', null);
+    if (updated !== original) {
+      rememberView(current, selected.index);
+      send.current(updated);
+      setStatus('The selected image now shrinks to fit without stretching.');
+    }
+  }
+
   function selectParent() {
     if (!target || !live) return;
     let parent = target.parentElement;
@@ -344,10 +417,21 @@ export default function NewsletterPreview({ html, onHtmlChange, onUndo, onRedo }
             <Button size="sm" variant="outline" aria-label="Bold" onClick={() => format('font-weight', 'bold', 'normal')}><b>B</b></Button>
             <Button size="sm" variant="outline" aria-label="Italic" onClick={() => format('font-style', 'italic', 'normal')}><i>I</i></Button>
             <Button size="sm" variant="outline" aria-label="Underline" onClick={() => format('text-decoration', 'underline', 'none')}><u>U</u></Button>
+            <Button size="sm" variant="outline" aria-expanded={addingImage} onClick={() => setAddingImage(!addingImage)}>Add image</Button>
+            {target?.localName === 'img' && <Button size="sm" variant="outline" onClick={fitSelectedImage}>Fit image</Button>}
             <Button size="sm" variant="outline" aria-expanded={inspector} onClick={() => setInspector(!inspector)}>Element settings</Button>
             {target && <span className="text-xs text-slate-600">Selected: &lt;{target.localName}&gt;{target.id ? ` #${target.id}` : ''}</span>}
             {target && <Button size="sm" variant="ghost" onClick={selectParent}>Select parent</Button>}
           </div>
+        )}
+        {editing && addingImage && (
+          <form onSubmit={insertImage} className="mt-2 grid grid-cols-2 items-end gap-2 rounded border bg-white p-2 text-xs lg:grid-cols-5">
+            <label>HTTPS image URL<input name="image-url" type="url" className="mt-1 block w-full rounded border p-1" /></label>
+            <label>Or upload a file<input name="image-file" type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/avif" className="mt-1 block w-full rounded border p-1" /></label>
+            <label>Alternative text<input name="image-alt" className="mt-1 block w-full rounded border p-1" /></label>
+            <label>Maximum width (px)<input name="image-width" type="number" min="1" className="mt-1 block w-full rounded border p-1" /></label>
+            <Button size="sm" type="submit" disabled={insertingImage}>{insertingImage ? 'Reading image…' : 'Insert image'}</Button>
+          </form>
         )}
         {editing && inspector && (
           target

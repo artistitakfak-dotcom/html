@@ -1,5 +1,7 @@
 "use client"
 
+import { buildNewsletterImage, fittedImageWidth, imageSpace } from '@/lib/newsletterImages';
+
 import React, { useRef, useEffect, useCallback, useState } from 'react';
 import Toolbar from './Toolbar';
 import TableDialog from './TableDialog';
@@ -365,8 +367,15 @@ const updateCursorFromSelection = useCallback(() => {
     } else if (command === 'insertImage') {
       const url = prompt('Enter image URL:');
       if (url) {
-        document.execCommand(command, false, url);
-              normalizeTableImages();
+        const selection = document.getSelection();
+        const raw = selection?.anchorNode;
+        const cursor = raw?.nodeType === 1 ? raw : raw?.parentElement;
+        const root = editorRef.current;
+        const box = cursor?.closest('td, th') ?? root;
+        const limit = imageSpace(box, root?.clientWidth || 700);
+        const markup = buildNewsletterImage(url, '', fittedImageWidth(0, limit), { allowHttp: true });
+        if (markup) document.execCommand('insertHTML', false, markup);
+        else window.alert('Enter a complete HTTP or HTTPS image URL.');
       }
     } else if (command === 'formatBlock') {
       document.execCommand(command, false, value);

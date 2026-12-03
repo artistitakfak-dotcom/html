@@ -11,7 +11,7 @@
     "start": "next start",
     "lint": "next lint",
     "test": "node --test tests/newsletter.test.mjs",
-    "test:browser": "node --test tests/newsletter.browser.cjs"
+    "test:browser": "node --test tests/newsletter.browser.cjs tests/newsletter-pdf.browser.cjs"
   },
   "dependencies": {
     "@radix-ui/react-accordion": "^1.2.3",
