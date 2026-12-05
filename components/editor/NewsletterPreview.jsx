@@ -2,11 +2,14 @@
 
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
-import { mapNewsletterElements, newsletterImageInsertionPoint, updateNewsletterAttribute } from '@/lib/newsletterHtml';
+import { escapeNewsletterText, mapNewsletterElements, newsletterBlockInsertionPoint, newsletterElementRange, newsletterImageInsertionPoint, resizeNewsletterTable, updateNewsletterAttribute } from '@/lib/newsletterHtml';
 import { buildNewsletterImage, fittedImageWidth, imageSpace, newsletterImageSource, readNewsletterImage } from '@/lib/newsletterImages';
 import {
   applyNewsletterCopy, bindNewsletterNodes, deletionOffsets, renderNewsletterPreview, selectedNewsletterCopy,
 } from '@/lib/newsletterPreviewEditing';
+import { buildNewsletterInsert, newsletterLinkUrl } from '@/lib/newsletterControls';
+import { NewsletterTools, NewsletterInsertForm } from './NewsletterTools';
+import NewsletterChecks from './NewsletterChecks';
 
 const IMAGE_CONTAINER = 'body,td,th,p,div,li,blockquote,section,figure,h1,h2,h3,h4,h5,h6';
 const VIEW_WIDTHS = { desktop: 800, mobile: 375 };
@@ -14,6 +17,8 @@ const STYLE_FIELDS = [
   ['Font family', 'font-family'], ['Font size', 'font-size'], ['Line height', 'line-height'],
   ['Text color', 'color'], ['Background', 'background-color'], ['Alignment', 'text-align'],
   ['Padding', 'padding'], ['Margin', 'margin'], ['Width', 'width'], ['Height', 'height'],
+  ['Maximum width', 'max-width'], ['Font weight', 'font-weight'], ['Vertical alignment', 'vertical-align'],
+  ['Border', 'border'], ['Corner radius', 'border-radius'], ['Display', 'display'],
 ];
 const OUTLOOK_CTA_NOTE = 'This template also has an Outlook-only button. If it is the same button, update its matching text or link in HTML.';
 const IMG_FIELDS = [['Image URL', 'src'], ['Alternative text', 'alt'], ['Image width attribute', 'width'], ['Image height attribute', 'height']];
@@ -56,6 +61,7 @@ export default function NewsletterPreview({ html, onHtmlChange, onUndo, onRedo }
   const [editing, setEditing] = useState(true);
   const [inspector, setInspector] = useState(false);
   const [addingImage, setAddingImage] = useState(false);
+  const [insertTool, setInsertTool] = useState(null);
   const [insertingImage, setInsertingImage] = useState(false);
   const [selected, setSelected] = useState(null);
   const [status, setStatus] = useState('');
@@ -273,7 +279,21 @@ export default function NewsletterPreview({ html, onHtmlChange, onUndo, onRedo }
 
   const live = runtime.current;
   const target = editing && selected?.model === live?.model ? selected?.element : null;
-  const properties = target?.localName === 'img' ? IMG_FIELDS : target?.localName === 'a' ? [['Link URL', 'href']] : [];
+  const properties = target?.localName === 'img' ? IMG_FIELDS : target?.localName === 'a' ? [['Link URL', 'href']]
+    : target?.localName === 'table' ? [['Table border', 'border'], ['Cell spacing', 'cellspacing'], ['Cell padding', 'cellpadding'], ['Table alignment', 'align']]
+    : ['td','th','tr'].includes(target?.localName) ? [['Horizontal alignment', 'align'], ['Vertical alignment attribute', 'valign'], ['Background attribute', 'bgcolor']] : [];
+  const activeAnchor = target?.closest('a');
+  const activeTable = target?.closest('table');
+  const computedTarget = target?.ownerDocument.defaultView?.getComputedStyle(target);
+  const hexColor = (value) => {
+    const match = /^rgb\((\d+), (\d+), (\d+)\)$/.exec(value ?? '');
+    return match ? '#' + match.slice(1).map(n => Number(n).toString(16).padStart(2,'0')).join('') : undefined;
+  };
+  const colors = live ? {
+    text: hexColor(computedTarget?.color),
+    block: hexColor(computedTarget?.backgroundColor),
+    page: hexColor(live.doc.body && live.doc.defaultView?.getComputedStyle(live.doc.body)?.backgroundColor),
+  } : undefined;
 
   function save(property, value, attribute = false) {
     const current = runtime.current;
@@ -281,7 +301,7 @@ export default function NewsletterPreview({ html, onHtmlChange, onUndo, onRedo }
     const element = current.binding.elements[selected.index];
     const clean = value.trim();
     if (attribute && ((['href', 'src'].includes(property) && clean && !allowedUrl(clean, property)) ||
-        (['width', 'height'].includes(property) && clean && !/^\d+%?$/.test(clean)))) {
+        (['width', 'height', 'border', 'cellspacing', 'cellpadding'].includes(property) && clean && !/^\d+%?$/.test(clean)))) {
       setStatus('That URL or dimension is not valid. Nothing changed.');
       return;
     }
@@ -299,6 +319,12 @@ export default function NewsletterPreview({ html, onHtmlChange, onUndo, onRedo }
       const addSeparator = existing.trim() && !existing.trimEnd().endsWith(';') ? ';' : '';
       const priority = important || target.style.getPropertyPriority(property) === 'important' ? ' !important' : '';
       updated = updateNewsletterAttribute(current.source, element, 'style', `${existing}${addSeparator} ${property}: ${css}${priority};`);
+      if (property === 'background-color' && /^#[0-9a-f]{6}$/i.test(css) && ['table','tr','td','th','body'].includes(target.localName)) {
+        updated = updateNewsletterAttribute(updated, mapNewsletterElements(updated)[selected.index], 'bgcolor', css);
+      }
+      if (property === 'text-align' && ['left','right','center','justify'].includes(css) && ['p','div','td','th'].includes(target.localName)) {
+        updated = updateNewsletterAttribute(updated, mapNewsletterElements(updated)[selected.index], 'align', css);
+      }
     }
     if (updated !== current.source) {
       rememberView(current, selected.index);
@@ -312,6 +338,154 @@ export default function NewsletterPreview({ html, onHtmlChange, onUndo, onRedo }
     const computed = target.ownerDocument.defaultView.getComputedStyle(target).getPropertyValue(property);
     const selectedValue = property === 'font-weight' ? parseInt(computed, 10) >= 600 : computed.includes(value);
     save(property, selectedValue ? alternative : value);
+  }
+
+  function commitEdit(current, updated, index, message) {
+    if (!current || updated === current.source) return false;
+    rememberView(current, index);
+    send.current(updated);
+    setStatus(message);
+    return true;
+  }
+
+  function setPageBackground(value) {
+    const current = runtime.current;
+    if (!current || !/^#[0-9a-f]{6}$/i.test(value)) return;
+    const index = current.binding.byElement.get(current.doc.body);
+    const body = current.binding.elements[index];
+    if (body) {
+      const existing = current.doc.body.getAttribute('style') ?? '';
+      const join = existing && !existing.trimEnd().endsWith(';') ? ';' : '';
+      let updated = updateNewsletterAttribute(current.source, body, 'style', `${existing}${join}background-color:${value} !important;`);
+      updated = updateNewsletterAttribute(updated, mapNewsletterElements(updated)[index], 'bgcolor', value);
+      commitEdit(current, updated, selected?.index, 'Updated the page background.');
+    } else {
+      const src = current.source;
+      const wrapper = `<body bgcolor="${value}" style="background-color:${value};">`;
+      // Avoid picking insertion coordinates from markup hidden in comments or raw CSS.
+      if (/<(?:html|head|body)\b|<!doctype/i.test(src)) {
+        setStatus('For a document without an explicit body tag, add one in the HTML view first.');
+        return;
+      }
+      commitEdit(current, wrapper + src + '</body>', undefined, 'Added a page background to this HTML fragment.');
+    }
+  }
+
+  function startInsert(kind) {
+    const current = runtime.current;
+    if (!current || current.source !== html) return;
+    const cursor = selectedNewsletterCopy(current.doc, current.binding);
+    const index = target ? current.binding.byElement.get(target) : null;
+    const element = index == null ? null : current.binding.elements[index];
+    const at = newsletterBlockInsertionPoint(current.source, element);
+    if (kind === 'divider') {
+      if (at < 0) { setStatus('Choose a paragraph or a table cell to insert here.'); return; }
+      commitEdit(current, current.source.slice(0,at) + buildNewsletterInsert(kind) + current.source.slice(at), index, 'Divider added.');
+      return;
+    }
+    const selectedText = cursor && !cursor.collapsed ? current.doc.getSelection().toString() : '';
+    const isEdit = kind.startsWith('edit-');
+    const editIndex = isEdit ? current.binding.byElement.get(activeAnchor) : null;
+    if (isEdit && editIndex == null) return;
+    setAddingImage(false);
+    setInsertTool({
+      kind, source: current.source, index, at, cursor, selectedText, inAnchor: !!activeAnchor ||
+        !!cursor?.runs.some(run => run.node.parentElement.closest('a')),
+      editIndex, editLink: isEdit ? { label: activeAnchor.textContent, url: activeAnchor.getAttribute('href') ?? '' } : null,
+    });
+  }
+
+  function submitInsertion(event) {
+    event.preventDefault();
+    const current = runtime.current;
+    const tool = insertTool;
+    if (!current || !tool || current.source !== tool.source) {
+      setInsertTool(null); setStatus('The HTML changed. Select the insertion point again.'); return;
+    }
+    const fields = Object.fromEntries(new FormData(event.currentTarget));
+    let updated = current.source;
+    if (tool.kind === 'image-link') {
+      const url = newsletterLinkUrl(fields.url);
+      const image = current.binding.elements[tool.index];
+      if (!url || tool.inAnchor || image?.name !== 'img' || updated.slice(image.start,image.end) !== image.raw) {
+        setStatus('Choose an unlinked image and a valid destination URL.'); return;
+      }
+      const open = `<a href="${escapeNewsletterText(url).replaceAll('"', '&quot;')}" style="display:inline-block;text-decoration:none;">`;
+      updated = updated.slice(0,image.start) + open + image.raw + '</a>' + updated.slice(image.end);
+    } else if (tool.kind.startsWith('edit-')) {
+      const url = newsletterLinkUrl(fields.url);
+      if (!url) { setStatus('Enter a full URL, email, phone, or supported template link.'); return; }
+      const element = current.binding.elements[tool.editIndex];
+      const range = newsletterElementRange(updated, element);
+      if (!range) { setStatus('This link has no unambiguous closing tag. Edit it in HTML.'); return; }
+      if (tool.kind === 'edit-link' && fields.label !== tool.editLink.label) {
+        if (updated.slice(range.innerStart, range.innerEnd).includes('<')) {
+          setStatus('This link contains formatted content. Change its text directly in the preview to preserve formatting.'); return;
+        }
+        updated = updated.slice(0, range.innerStart) + escapeNewsletterText(fields.label) + updated.slice(range.innerEnd);
+      }
+      updated = updateNewsletterAttribute(updated, element, 'href', url);
+    } else {
+      const markup = buildNewsletterInsert(tool.kind, fields);
+      if (!markup) { setStatus('Fill in valid values before inserting. For a link, use a full destination URL.'); return; }
+      let at = tool.at;
+      let end = at;
+      let replacement = markup;
+      if (tool.kind === 'link' && tool.cursor) {
+        const { runs,start,end: textEnd } = tool.cursor;
+        if (tool.inAnchor || runs.length !== 1) { setStatus('Choose one text run outside an existing link.'); return; }
+        const entry = runs[0];
+        if (current.source.slice(entry.start, entry.end) !== entry.raw) { setStatus('Select the text again.'); return; }
+        at = entry.start; end = entry.end;
+        replacement = escapeNewsletterText(entry.text.slice(0,start)) + markup + escapeNewsletterText(entry.text.slice(textEnd));
+      }
+      if (at < 0) { setStatus('Choose a paragraph or table cell with explicit closing tags.'); return; }
+      updated = current.source.slice(0,at) + replacement + current.source.slice(end);
+    }
+    setInsertTool(null);
+    commitEdit(current, updated, tool.index, /<v:roundrect\b/i.test(updated) && tool.kind.startsWith('edit-') ? OUTLOOK_CTA_NOTE : 'Newsletter updated.');
+  }
+
+  function unlinkSelection() {
+    const current = runtime.current;
+    if (!activeAnchor || !current) return;
+    const index = current.binding.byElement.get(activeAnchor);
+    const range = newsletterElementRange(current.source, current.binding.elements[index]);
+    if (!range) { setStatus('Use the HTML view to edit this link.'); return; }
+    if (activeAnchor.childNodes.length === 1 && activeAnchor.firstChild.nodeType === 1 && activeAnchor.firstChild.localName === 'img') {
+      commitEdit(current, current.source.slice(0,range.start) + current.source.slice(range.innerStart,range.innerEnd) + current.source.slice(range.end), undefined, 'Image link removed.');
+      return;
+    }
+    const updated = updateNewsletterAttribute(current.source, current.binding.elements[index], 'href', null);
+    commitEdit(current, updated, index, 'Link removed; formatting preserved.');
+  }
+
+  function changeTable(operation) {
+    const current = runtime.current;
+    if (!target || !current) return;
+    const index = current.binding.byElement.get(target);
+    const updated = resizeNewsletterTable(current.source, current.binding.elements[index], operation);
+    if (!commitEdit(current, updated, undefined, 'Table updated. Use Undo to restore the previous layout.')) {
+      setStatus('This change is not safe for this table layout. Use the HTML view for merged or conditional cells, or to remove the last row or column.');
+    }
+  }
+
+  function revealIssue(issue) {
+    const current = runtime.current;
+    if (!current || !Number.isInteger(issue.start)) return;
+    let index = current.binding.elements.findIndex(e => e.start === issue.start);
+    if (index < 0) {
+      let parent = current.binding.entries.find(e => e.start === issue.start)?.node.parentElement;
+      while (parent && !current.binding.byElement.has(parent)) parent = parent.parentElement;
+      index = current.binding.byElement.get(parent);
+    }
+    const element = current.binding.elementNodes.get(index);
+    if (!element) return;
+    if (!editing) setEditing(true);
+    element.scrollIntoView({ block:'center', inline:'nearest' });
+    choose(current, index);
+    setInspector(true);
+    setStatus('Selected the element from your check results.');
   }
 
   async function insertImage(event) {
@@ -393,7 +567,7 @@ export default function NewsletterPreview({ html, onHtmlChange, onUndo, onRedo }
   const width = VIEW_WIDTHS[viewport];
   return (
     <section className="flex h-full min-w-0 flex-col overflow-hidden rounded-xl border border-slate-200 bg-white">
-      <div className="border-b bg-slate-50 px-3 py-2">
+      <div className="max-h-[55%] shrink-0 overflow-auto border-b bg-slate-50 px-3 py-2">
         <div className="flex flex-wrap items-center gap-1.5">
           <strong className="mr-1 text-sm text-slate-800">Newsletter preview</strong>
           <div role="group" aria-label="Preview width" className="flex items-center gap-1">
@@ -417,13 +591,21 @@ export default function NewsletterPreview({ html, onHtmlChange, onUndo, onRedo }
             <Button size="sm" variant="outline" aria-label="Bold" onClick={() => format('font-weight', 'bold', 'normal')}><b>B</b></Button>
             <Button size="sm" variant="outline" aria-label="Italic" onClick={() => format('font-style', 'italic', 'normal')}><i>I</i></Button>
             <Button size="sm" variant="outline" aria-label="Underline" onClick={() => format('text-decoration', 'underline', 'none')}><u>U</u></Button>
-            <Button size="sm" variant="outline" aria-expanded={addingImage} onClick={() => setAddingImage(!addingImage)}>Add image</Button>
+            <Button size="sm" variant="outline" aria-label="Strikethrough" onClick={() => format('text-decoration', 'line-through', 'none')}><s>S</s></Button>
+            <Button size="sm" variant="outline" aria-expanded={addingImage} onClick={() => { setInsertTool(null); setAddingImage(!addingImage); }}>Add image</Button>
             {target?.localName === 'img' && <Button size="sm" variant="outline" onClick={fitSelectedImage}>Fit image</Button>}
             <Button size="sm" variant="outline" aria-expanded={inspector} onClick={() => setInspector(!inspector)}>Element settings</Button>
             {target && <span className="text-xs text-slate-600">Selected: &lt;{target.localName}&gt;{target.id ? ` #${target.id}` : ''}</span>}
             {target && <Button size="sm" variant="ghost" onClick={selectParent}>Select parent</Button>}
           </div>
         )}
+        {editing && <NewsletterTools onStyle={save} onInsert={startInsert} onPageBackground={setPageBackground}
+          selectionKind={target?.localName === 'img' ? activeAnchor ? 'linked-image' : 'image' : activeAnchor ? 'link' : null}
+          customizableTable={!!activeTable} selectedCell={!!target?.closest('td,th')} colors={colors}
+          onTableAction={changeTable} onRemoveLink={unlinkSelection} onEditButton={() => startInsert(target?.localName === 'img' ? 'edit-image-link' : 'edit-link')}
+          fontSize={computedTarget?.fontSize} fontFamily={computedTarget?.fontFamily} />}
+        {editing && insertTool && <NewsletterInsertForm key={insertTool.kind} kind={insertTool.kind} onSubmit={submitInsertion}
+          onCancel={() => setInsertTool(null)} selectedText={insertTool.selectedText} editLink={insertTool.editLink} />}
         {editing && addingImage && (
           <form onSubmit={insertImage} className="mt-2 grid grid-cols-2 items-end gap-2 rounded border bg-white p-2 text-xs lg:grid-cols-5">
             <label>HTTPS image URL<input name="image-url" type="url" className="mt-1 block w-full rounded border p-1" /></label>
@@ -445,9 +627,10 @@ export default function NewsletterPreview({ html, onHtmlChange, onUndo, onRedo }
             : <p className="pt-1 text-xs text-slate-600">Click a text block, image or table cell to edit its settings.</p>
         )}
         <p className="pt-1 text-xs text-slate-600">
-          {editing ? 'Click the newsletter and type. Change styles, spacing, links and images above. Edit table structure and Outlook-only markup in HTML.'
-            : 'Browser view of the newsletter. Email clients, including classic Outlook, can render the same HTML differently.'}
+          {editing ? 'Click the newsletter and type. Change styles, spacing, links and images above. Use HTML for complex table changes and client-specific markup.'
+            : 'Browser view of the newsletter. A browser preview does not replace a test email in Gmail and other inboxes.'}
         </p>
+        <NewsletterChecks html={html} onIssueClick={revealIssue} />
         {status && <p role="status" className="pt-1 text-xs text-slate-600">{status}</p>}
       </div>
       <div className="min-h-0 flex-1 overflow-auto bg-slate-100 p-2">

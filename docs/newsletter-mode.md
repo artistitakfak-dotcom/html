@@ -15,8 +15,12 @@ preview widths does not regenerate it.
   it. The toolbar formats the selected element. **Element settings** changes
   typography, colors, spacing, size, link destinations, and image attributes.
   **Select parent** moves from nested text to its containing cell, table, or
-  other element. Use HTML Source for structural changes, line-break markup,
-  advanced CSS, and classic Outlook-only content. For a button with both
+  other element. The toolbar also sets page background and inserts links,
+  email-style buttons, headings, paragraphs, lists, dividers, and tables. Use
+  the table tools for authored simple grids. The editor refuses visual
+  structural changes when it cannot safely locate a source range or preserve
+  a complex table; use HTML Source in these cases. Use that view for advanced
+  CSS and hidden client-specific markup as well. For a button with both
   a visible HTML link and an Outlook VML version, update the matching VML text
   or URL in HTML Source as well.
 - **Desktop** and **Mobile** render at 800 px and 375 px in an isolated
@@ -28,7 +32,14 @@ preview widths does not regenerate it.
 - These are browser previews, not Outlook, Gmail or Apple Mail simulations.
   The regression suite checks that the preview and exported HTML agree at
   the same viewport width on element geometry, spacing, fonts, colors,
-  alignment, and image sizing.
+  alignment, and image sizing. For an actual send, test the final CRM output
+  in Gmail web and mobile and the other clients that matter to your audience.
+- Use **Check links & images** for missing or malformed references, missing
+  alt text, placeholders, and export portability warnings. This is a source
+  check and does not visit links or verify hosted files are online.
+  **Check responsive layout** measures horizontal overflow at 375 px and
+  800 px with remote assets off. Checks report issues without rewriting the
+  newsletter. Run them again after making edits.
 - For a new image, select a paragraph, cell, or nearby image, then use
   **Add image**. Use an HTTPS URL or upload an image from your computer. New
   images have an explicit fallback width for old email clients, scale down
